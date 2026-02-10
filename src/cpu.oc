@@ -1,0 +1,343 @@
+import .misc::{this, DEBUG}
+import .memory::{Bus}
+
+enum Register {
+    A
+    B
+    C
+    D
+    E
+    F
+    H
+    L
+    AF
+    BC
+    DE
+    HL
+    SP
+    PC
+}
+
+enum Flag {
+    Zero
+    Subtraction
+    HalfCarry
+    Carry
+}
+
+def Flag::bit(this): u8 => match this {
+    Zero => 7
+    Subtraction => 6
+    HalfCarry => 5
+    Carry => 4
+}
+
+struct Registers {
+    a,b,c,d,e,f,h,l: u8 = 0
+    sp,pc: u16 = 0
+}
+
+def Registers::set8(&this, target: Register, value: u8) => match target {
+    A => .a = value,
+    B => .b = value,
+    C => .c = value,
+    D => .d = value,
+    E => .e = value,
+    F => .f = value,
+    H => .h = value,
+    L => .l = value,
+    else => std::panic(f"Invalid u8 register target: {target}")
+}
+
+def Registers::set16(&this, target: Register, value: u16) {
+    let v1 = (value >> 8) as u8
+    let v2: u8 = value as u8
+    match target {
+        AF => {
+            .a = v1
+            .f = v2
+        }
+        BC => {
+            .b = v1
+            .c = v2
+        }
+        DE => {
+            .d = v1
+            .e = v2
+        }
+        HL => {
+            .h = v1
+            .l = v2
+        }
+        SP => .sp = value
+        PC => .pc = value
+        else => std::panic(f"Invalid u16 register target: {target}")
+    }
+}
+
+def Registers::get8(&this, reg: Register): u8 => match reg {
+    A => .a,
+    B => .b,
+    C => .c,
+    D => .d,
+    E => .e,
+    F => .f,
+    H => .h,
+    L => .l,
+    else => std::panic(f"Invalid u8 register: {reg}")
+}
+
+def Registers::get16(&this, reg: Register): u16 => match reg {
+    AF => (.a as u16 << 8) | .f as u16
+    BC => (.b as u16 << 8) | .c as u16
+    DE => (.d as u16 << 8) | .e as u16
+    HL => (.h as u16 << 8) | .l as u16
+    SP => .sp
+    PC => .pc
+    else => std::panic(f"Invalid u16 register: {reg}")
+}
+
+def Registers::set_flag(&this, flag: Flag, state: bool) => .f.set_bit(flag.bit(), state)
+
+def Registers::get_flag(&this, flag: Flag): bool => .f.get_bit(flag.bit())
+
+struct CPU {
+    registers: Registers = Registers(pc:0x100)
+    bus: &Bus
+    clock: u64 = 0
+    ime: bool = false
+}
+
+def CPU::make(bus: &Bus): CPU => CPU(bus: bus)
+
+def CPU::step(&this) {
+    let opcode = .bus.read8(.registers.pc)
+    let pc = .registers.pc++
+    if DEBUG {
+        print(f"{pc:04x} {opcode:02x} | ")
+    }
+    match opcode {
+        0x00 => .op_nop()
+        0x01 => .op_ld16_r_n16(BC)
+        0x0C => .op_inc(C,  1)
+        0x0D => .op_inc(C, -1)
+        0x0E => .op_ld8_r_n8(C)
+        0x11 => .op_ld16_r_n16(DE)
+        0x1C => .op_inc(E,  1)
+        0x1D => .op_inc(E, -1)
+        0x1E => .op_ld8_r_n8(E)
+        0x21 => .op_ld16_r_n16(HL)
+        0x2C => .op_inc(L,  1)
+        0x2D => .op_inc(L, -1)
+        0x2E => .op_ld8_r_n8(L)
+        0x31 => .op_ld16_r_n16(SP)
+        0x3C => .op_inc(A,  1)
+        0x3D => .op_inc(A, -1)
+        0x3E => .op_ld8_r_n8(A)
+        0x4E => .op_ld8_r_ra(C, HL)
+        0x5E => .op_ld8_r_ra(E, HL)
+        0x6E => .op_ld8_r_ra(L, HL)
+        0x7E => .op_ld8_r_ra(A, HL)
+        0xC2 => .op_jp(NotZero)
+        0xC3 => .op_jp(None)
+        0xD2 => .op_jp(NotCarry)
+        0xE0 => .op_ldh_a8_r()
+        0xE2 => .op_ldh_ra_r()
+        0xEA => .op_ld8_a16_r(A)
+        0xF0 => .op_ldh_r_a8()
+        0xF2 => .op_ldh_r_ra()
+        0xF3 => .op_di()
+        else => std::panic(f"{pc:04x} {opcode:02x} | Unkown Opcode!")
+    }
+}
+
+def CPU::op_nop(&this) {
+    if DEBUG println("nop")
+    .clock += 4
+}
+
+enum JumpCondition {
+    None
+    NotZero
+    NotCarry
+}
+
+def CPU::op_jp(&this, cond: JumpCondition) {
+    let address = .bus.read16(.registers.pc)
+    .registers.pc += 2
+
+    let condition = match cond {
+        None => true
+        NotZero => not .registers.get_flag(Flag::Zero)
+        NotCarry => not .registers.get_flag(Flag::Carry)
+    }
+
+    if condition {
+        .registers.pc = address
+        .clock += 16
+    } else {
+        .clock += 12
+    }
+
+    if DEBUG {
+        println(f"jp {cond} {address:04x} - {condition}")
+    }
+}
+
+def CPU::op_inc(&this, reg: Register, offset: i8) {
+    let val = (.registers.get8(reg) as i8 +offset) as u8
+    .registers.set_flag(Zero, val==0)
+    .registers.set_flag(Subtraction, offset < 0)
+    if offset > 0 {
+        .registers.set_flag(HalfCarry, val & 0x0F == 0x00)
+    } else {
+        .registers.set_flag(HalfCarry, val & 0x0F == 0x0F)
+    }
+    .registers.set8(reg, val)
+    .clock += 4
+    if DEBUG {
+        let op = if offset > 0 then "inc" else "dec"
+        println(f"{op} {reg}")
+    }
+}
+
+def CPU::op_di(&this) {
+    .ime = false
+    .clock += 1
+    if DEBUG {
+        println("di")
+    }
+}
+
+enum LoadTarget {
+    Register(r: Register)
+    RegisterAddress(ra: Register)
+    Address(a: u16)
+}
+
+def CPU::op_ld8_a16_r(&this, from: Register) {
+    .ld8(
+        Address(.bus.read16(.registers.pc)),
+        Register(from)
+    )
+    .registers.pc += 2
+    .clock += 16
+    if DEBUG {
+        println(f"LD [a16] {from}")
+    }
+}
+
+def CPU::op_ld16_r_n16(&this, to: Register) {
+    .ld16(
+        Register(to),
+        Address(.registers.pc)
+    )
+    .registers.pc += 2
+    .clock += 12
+    if DEBUG {
+        println(f"LD {to} n16")
+    }
+}
+
+def CPU::op_ld8_r_n8(&this, to: Register) {
+    .ld8(
+        Register(to),
+        Address(.registers.pc)
+    )
+    .registers.pc += 1
+    .clock += 8
+    if DEBUG {
+        println(f"LD {to} n8")
+    }
+}
+
+def CPU::op_ld8_r_ra(&this, to: Register, from: Register) {
+    .ld8(
+        Register(to),
+        RegisterAddress(from)
+    )
+    .clock += 8
+    if DEBUG {
+        println(f"LD {to} [{from}]")
+    }
+}
+
+def CPU::op_ldh_a8_r(&this) {
+    std::builtin_trap()
+    println(f"{.registers.pc:04x}")
+    .ld8(
+        Address(.bus.read8(.registers.pc) as u16+0xFF00),
+        Register(A)
+    )
+    println(f"-- {.registers.pc:04x}")
+    .registers.pc += 1
+    .clock += 12
+    if DEBUG {
+        println(f"LDH [a8] A")
+        println(f"{.registers.pc}")
+    }
+}
+
+def CPU::op_ldh_r_a8(&this) {
+    .ld8(
+        Register(A),
+        Address(.bus.read8(.registers.pc) as u16+0xFF00)
+    )
+    .registers.pc += 1
+    .clock += 12
+    if DEBUG {
+        println(f"LDH A [a8]")
+    }
+}
+
+def CPU::op_ldh_ra_r(&this) {
+    .ld8(
+        Address(.registers.get8(C) as u16 + 0xFF00),
+        Register(A)
+    )
+    .clock += 8
+    if DEBUG {
+        println(f"LDH [C] A")
+    }
+}
+
+def CPU::op_ldh_r_ra(&this) {
+    .ld8(
+        Register(A),
+        Address(.registers.get8(C) as u16 + 0xFF00)
+    )
+    .clock += 8
+    if DEBUG {
+        println(f"LDH A [C]")
+    }
+}
+
+
+def CPU::ld8(&this, to: LoadTarget, from: LoadTarget) {
+    println(f"ld8 1 {.registers.pc:04x}")
+    let val = match from {
+        Register(r) => .registers.get8(r)
+        RegisterAddress(ra) => .bus.read8(.registers.get16(ra))
+        Address(a) => .bus.read8(a)
+    }
+    println(f"ld8 2 {.registers.pc:04x}")
+    match to {
+        Register(r) => .registers.set8(r, val)
+        RegisterAddress(ra) => .bus.write8(.registers.get16(ra), val)
+        Address(a) => .bus.write8(a, val)
+    }
+    println(f"ld8 3 {.registers.pc:04x}")
+}
+
+def CPU::ld16(&this, to: LoadTarget, from: LoadTarget) {
+    let val = match from {
+        Register(r) => .registers.get16(r)
+        RegisterAddress(ra) => .bus.read16(.registers.get16(ra))
+        Address(a) => .bus.read16(a)
+    }
+    match to {
+        Register(r) => .registers.set16(r, val)
+        RegisterAddress(ra) => .bus.write16(.registers.get16(ra), val)
+        Address(a) => .bus.write16(a, val)
+    }
+}

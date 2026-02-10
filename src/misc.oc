@@ -1,0 +1,21 @@
+const DEBUG: bool = true
+
+def u8::set_bit(&this, bit: u8, state: bool) {
+    if state {
+        *this = *this | (1u8 << bit)
+    } else {
+        *this = *this & ~(1u8 << bit)
+    }
+}
+
+def u8::get_bit(&this, bit: u8): bool => *this & (1 << bit) != 0
+
+def u16::set_bit(&this, bit: u8, state: bool) {
+    if state {
+        *this = *this | (1u8 << bit) as u16
+    } else {
+        *this = *this & ~(1u8 << bit) as u16
+    }
+}
+
+def u16::get_bit(&this, bit: u8): bool => *this & (1 << bit as u16) != 0

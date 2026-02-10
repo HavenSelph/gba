@@ -1,0 +1,8 @@
+import .gba::Emulator
+
+def main() {
+    let emulator = Emulator::make()
+    for ;; {
+        emulator.cpu.step()
+    }
+}

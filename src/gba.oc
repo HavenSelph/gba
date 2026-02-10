@@ -1,0 +1,15 @@
+import .cpu::CPU
+import .memory::{Bus, Cartridge}
+
+struct Emulator {
+    cpu: CPU
+    bus: Bus
+}
+
+def Emulator::make(): Emulator {
+    let bus = Bus(Cartridge::load("./cartridges/cpu_instrs.gb"))
+    return Emulator(
+        CPU::make(&bus),
+        bus
+    )
+}
